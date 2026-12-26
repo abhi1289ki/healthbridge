@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   Search,
   MapPin,
@@ -16,6 +17,8 @@ import {
   Footprints,
   TrainFront,
   Building2,
+  CalendarCheck,
+  Activity,
 } from 'lucide-react';
 import { PublicLayout } from '../components/PublicLayout';
 import { Badge, EmptyState } from '../components/ui';
@@ -27,7 +30,7 @@ import {
 } from '../lib/realHospitals';
 
 export const RealHospitalsPage: React.FC = () => {
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState('Hyderabad');
   const [nameFilter, setNameFilter] = useState('');
   const [maxDistance, setMaxDistance] = useState(25);
   const [viewMode, setViewMode] = useState<'list' | 'map'>('list');
@@ -40,6 +43,12 @@ export const RealHospitalsPage: React.FC = () => {
   const [activeSource, setActiveSource] = useState<'google_places' | 'openstreetmap' | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+
+  // Auto-load real hospitals immediately on page open so users never see an empty screen
+  useEffect(() => {
+    runSearch({ query: 'Hyderabad' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const runSearch = async (opts: { query?: string; origin?: { lat: number; lon: number } | null }) => {
     setLoading(true);
@@ -354,6 +363,22 @@ export const RealHospitalsPage: React.FC = () => {
                       <Navigation className="h-3.5 w-3.5" />
                       Get Directions ({travelMode})
                     </a>
+                    <Link
+                      to="/book-op"
+                      onClick={(e) => e.stopPropagation()}
+                      className="hb-btn-navy py-2 text-xs"
+                    >
+                      <CalendarCheck className="h-3.5 w-3.5" />
+                      Appointments
+                    </Link>
+                    <Link
+                      to="/live-queue"
+                      onClick={(e) => e.stopPropagation()}
+                      className="hb-btn-secondary py-2 text-xs"
+                    >
+                      <Activity className="h-3.5 w-3.5" />
+                      Live Queue
+                    </Link>
                     {h.googleMapsUri && (
                       <a
                         href={h.googleMapsUri}
