@@ -35,7 +35,7 @@ import {
   inferSpecialties,
 } from '../lib/aiFallback';
 
-const STORE_KEY = 'healthbridge_demo_store_v1';
+const STORE_KEY = 'healthbridge_demo_store_v2';
 const SESSION_KEY = 'healthbridge_demo_user_id_v1';
 
 interface Toast {
