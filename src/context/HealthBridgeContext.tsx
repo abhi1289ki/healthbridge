@@ -596,26 +596,11 @@ export const HealthBridgeProvider: React.FC<{ children: React.ReactNode }> = ({ 
       return { ok: true, user: ensured ?? undefined };
     }
 
-    // Local sandbox mode (when Supabase .env is not configured)
-    const normalized = clean.toLowerCase();
-    const found = store.profiles.find(
-      (p) =>
-        p.email.toLowerCase() === normalized ||
-        (p.phone && p.phone.replace(/\D/g, '') === clean.replace(/\D/g, ''))
-    );
-    if (!found) {
-      return {
-        ok: false,
-        error:
-          'Demo account not found. Try ananya.demo@healthbridge.example, dr.aarav@healthbridge.example, hospital.admin@healthbridge.example, or admin@healthbridge.example.',
-      };
-    }
-    if (!found.is_active) {
-      return { ok: false, error: 'This account has been deactivated.' };
-    }
-    setCurrentUserId(found.id);
-    notify(`Signed in as ${found.full_name}`);
-    return { ok: true, user: found };
+    return {
+      ok: false,
+      error:
+        'Supabase Authentication is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in .env (and Vercel Environment Variables) to sign in.',
+    };
   };
 
   const signInWithGoogle = async (redirectPath = '/register') => {
