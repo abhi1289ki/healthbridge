@@ -64,7 +64,7 @@ interface HealthBridgeContextValue {
     password: string;
     role: UserRole;
     phone?: string;
-  }) => Promise<{ ok: boolean; error?: string; user?: Profile }>;
+  }) => Promise<{ ok: boolean; error?: string; user?: Profile; needsEmailConfirmation?: boolean }>;
   signInWithGoogle: (redirectPath?: string) => Promise<{ ok: boolean; error?: string }>;
   sendEmailOtp: (email: string) => Promise<{ ok: boolean; error?: string }>;
   verifyEmailOtp: (email: string, token: string) => Promise<{ ok: boolean; error?: string; userId?: string }>;
@@ -350,6 +350,7 @@ export const HealthBridgeProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }
     return null;
   });
+  const [authProfile, setAuthProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState(mode === 'supabase');
   const [toasts, setToasts] = useState<Toast[]>([]);
 
@@ -440,20 +441,104 @@ export const HealthBridgeProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }
   }, [notify]);
 
+  // Repair or create a missing profile safely for an authenticated Supabase user
+  const ensureUserProfile = useCallback(
+    async (authUser: {
+      id: string;
+      email?: string | null;
+      phone?: string | null;
+      email_confirmed_at?: string | null;
+      phone_confirmed_at?: string | null;
+      user_metadata?: Record<string, any>;
+      app_metadata?: Record<string, any>;
+    }): Promise<Profile | null> => {
+      if (!supabase) return null;
+
+      const { data: existing } = await supabase
+        .from('profiles')
+        .select('*')
+        .eq('id', authUser.id)
+        .maybeSingle();
+
+      if (existing) {
+        const prof = existing as Profile;
+        setAuthProfile(prof);
+        return prof;
+      }
+
+      const rawRole = authUser.user_metadata?.role;
+      const safeRole: UserRole =
+        rawRole === 'doctor' || rawRole === 'hospital_admin' ? rawRole : 'patient';
+
+      const newRow = {
+        id: authUser.id,
+        email: (authUser.email ?? '').toLowerCase(),
+        full_name:
+          authUser.user_metadata?.full_name ||
+          authUser.email?.split('@')[0] ||
+          authUser.phone ||
+          'HealthBridge User',
+        role: safeRole,
+        phone: authUser.phone ?? null,
+        email_verified: Boolean(authUser.email_confirmed_at),
+        phone_verified: Boolean(authUser.phone_confirmed_at),
+        google_user_id: authUser.app_metadata?.provider === 'google' ? authUser.id : null,
+      };
+
+      const { data: upserted, error } = await supabase
+        .from('profiles')
+        .upsert(newRow, { onConflict: 'id' })
+        .select('*')
+        .maybeSingle();
+
+      if (error) {
+        console.warn('Could not upsert profile in Supabase:', error.message);
+        const fallbackProf: Profile = {
+          ...newRow,
+          phone: newRow.phone ?? undefined,
+          allergies: [],
+          chronic_conditions: [],
+          hospital_id: null,
+          is_active: true,
+          created_at: new Date().toISOString(),
+        };
+        setAuthProfile(fallbackProf);
+        return fallbackProf;
+      }
+
+      const prof = (upserted as Profile) ?? null;
+      setAuthProfile(prof);
+      return prof;
+    },
+    []
+  );
+
   useEffect(() => {
     if (mode !== 'supabase' || !supabase) return;
     let active = true;
 
-    supabase.auth.getSession().then(({ data }) => {
+    supabase.auth.getSession().then(async ({ data }) => {
       if (!active) return;
-      const uid = data.session?.user?.id ?? null;
+      const sessionUser = data.session?.user ?? null;
+      const uid = sessionUser?.id ?? null;
       setCurrentUserId(uid);
+      if (sessionUser) {
+        await ensureUserProfile(sessionUser);
+      } else {
+        setAuthProfile(null);
+      }
       refreshSupabaseData(uid);
     });
 
-    const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
-      const uid = session?.user?.id ?? null;
+    const { data: authListener } = supabase.auth.onAuthStateChange(async (event, session) => {
+      const sessionUser = session?.user ?? null;
+      const uid = sessionUser?.id ?? null;
       setCurrentUserId(uid);
+      if (sessionUser) {
+        await ensureUserProfile(sessionUser);
+      } else {
+        setAuthProfile(null);
+      }
       refreshSupabaseData(uid);
       if (event === 'SIGNED_IN' && uid) {
         const provider = session?.user?.app_metadata?.provider ?? 'supabase_auth';
@@ -469,11 +554,11 @@ export const HealthBridgeProvider: React.FC<{ children: React.ReactNode }> = ({ 
       active = false;
       authListener.subscription.unsubscribe();
     };
-  }, [mode, refreshSupabaseData]);
+  }, [mode, refreshSupabaseData, ensureUserProfile, notify]);
 
   const currentUser = useMemo(
-    () => store.profiles.find((p) => p.id === currentUserId) ?? null,
-    [store.profiles, currentUserId]
+    () => authProfile ?? store.profiles.find((p) => p.id === currentUserId) ?? null,
+    [authProfile, store.profiles, currentUserId]
   );
 
   const currentDoctor = useMemo(() => {
@@ -501,38 +586,21 @@ export const HealthBridgeProvider: React.FC<{ children: React.ReactNode }> = ({ 
         : { email: clean.toLowerCase(), password };
       const { data, error } = await supabase.auth.signInWithPassword(credentials);
       if (error || !data.user) {
-        return { ok: false, error: error?.message ?? 'Invalid credentials.' };
+        return { ok: false, error: error?.message ?? 'Invalid email or password.' };
       }
       setCurrentUserId(data.user.id);
+      const ensured = await ensureUserProfile(data.user);
       await recordAuthenticatedDeviceSession(data.user.id, isPhone ? 'phone_password' : 'email_password');
       await refreshSupabaseData(data.user.id);
-      const { data: profileData } = await supabase
-        .from('profiles')
-        .select('*')
-        .eq('id', data.user.id)
-        .single();
       notify('Welcome back to HealthBridge!');
-      return { ok: true, user: profileData as Profile };
+      return { ok: true, user: ensured ?? undefined };
     }
 
-    const normalized = clean.toLowerCase();
-    const found = store.profiles.find(
-      (p) =>
-        p.email.toLowerCase() === normalized ||
-        (p.phone && p.phone.replace(/\D/g, '') === clean.replace(/\D/g, ''))
-    );
-    if (!found) {
-      return {
-        ok: false,
-        error: 'Account not found. Connect Supabase for live Auth or use a Demo Role button.',
-      };
-    }
-    if (!found.is_active) {
-      return { ok: false, error: 'This account has been deactivated by an administrator.' };
-    }
-    setCurrentUserId(found.id);
-    notify(`Signed in as ${found.full_name}`);
-    return { ok: true, user: found };
+    return {
+      ok: false,
+      error:
+        'Supabase Authentication is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in .env (and Vercel Environment Variables) to sign in.',
+    };
   };
 
   const signInWithGoogle = async (redirectPath = '/register') => {
@@ -676,11 +744,14 @@ export const HealthBridgeProvider: React.FC<{ children: React.ReactNode }> = ({ 
         error: 'Supabase Auth is required for verified registration.',
       };
     }
+    const safeRole: UserRole =
+      payload.role === 'doctor' || payload.role === 'hospital_admin' ? payload.role : 'patient';
+
     const { data: authData, error: updateErr } = await supabase.auth.updateUser({
       password: payload.password,
       data: {
         full_name: payload.full_name.trim(),
-        role: payload.role,
+        role: safeRole,
       },
     });
     if (updateErr || !authData.user) {
@@ -692,7 +763,7 @@ export const HealthBridgeProvider: React.FC<{ children: React.ReactNode }> = ({ 
       id: uid,
       email: payload.email.trim().toLowerCase(),
       full_name: payload.full_name.trim(),
-      role: payload.role,
+      role: safeRole,
       phone: payload.phone,
       email_verified: true,
       phone_verified: true,
@@ -711,10 +782,10 @@ export const HealthBridgeProvider: React.FC<{ children: React.ReactNode }> = ({ 
     );
 
     await recordAuthenticatedDeviceSession(uid, payload.emailMethod);
+    const ensured = await ensureUserProfile(authData.user);
     await refreshSupabaseData(uid);
-    const { data: profileData } = await supabase.from('profiles').select('*').eq('id', uid).single();
     notify('Registration completed with verified email & mobile number!');
-    return { ok: true, user: profileData as Profile };
+    return { ok: true, user: ensured ?? undefined };
   };
 
   const sendPasswordReset = async (email: string) => {
@@ -743,6 +814,7 @@ export const HealthBridgeProvider: React.FC<{ children: React.ReactNode }> = ({ 
         await supabase.from('user_devices').update({ is_revoked: true }).eq('user_id', uid);
       }
     }
+    setAuthProfile(null);
     setCurrentUserId(null);
     notify('Signed out from all devices.', 'info');
   };
@@ -778,88 +850,40 @@ export const HealthBridgeProvider: React.FC<{ children: React.ReactNode }> = ({ 
       return { ok: false, error: 'Provide a valid name, email, and password (6+ characters).' };
     }
 
+    const safeRole: UserRole =
+      payload.role === 'doctor' || payload.role === 'hospital_admin' ? payload.role : 'patient';
+
     if (mode === 'supabase' && supabase) {
       const { data, error } = await supabase.auth.signUp({
         email: cleanEmail,
         password: payload.password,
         options: {
-          data: { full_name: payload.full_name.trim(), role: payload.role },
+          emailRedirectTo: `${window.location.origin}/login`,
+          data: { full_name: payload.full_name.trim(), role: safeRole },
         },
       });
       if (error || !data.user) {
         return { ok: false, error: error?.message ?? 'Could not register account.' };
       }
-      if (payload.phone) {
+      if (!data.session) {
+        notify('Account created! Check your email to confirm your address before signing in.');
+        return { ok: true, needsEmailConfirmation: true };
+      }
+      const ensured = await ensureUserProfile(data.user);
+      if (payload.phone && ensured) {
         await supabase.from('profiles').update({ phone: payload.phone }).eq('id', data.user.id);
       }
-      notify('Account created! Please check your email if verification is enabled.');
+      await recordAuthenticatedDeviceSession(data.user.id, 'email_signup');
       await refreshSupabaseData(data.user.id);
-      const profile = store.profiles.find((p) => p.id === data.user?.id);
-      return { ok: true, user: profile };
+      notify('Account created and signed in!');
+      return { ok: true, user: ensured ?? undefined };
     }
 
-    if (store.profiles.some((p) => p.email.toLowerCase() === cleanEmail)) {
-      return { ok: false, error: 'An account with this email already exists.' };
-    }
-    const newProfile: Profile = {
-      id: generateId('user'),
-      email: cleanEmail,
-      full_name: payload.full_name.trim(),
-      role: payload.role,
-      phone: payload.phone?.trim() || '',
-      allergies: [],
-      chronic_conditions: [],
-      hospital_id: payload.role === 'hospital_admin' ? store.hospitals[0]?.id ?? null : null,
-      is_active: true,
-      created_at: new Date().toISOString(),
+    return {
+      ok: false,
+      error:
+        'Supabase Authentication is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in .env (and Vercel Environment Variables).',
     };
-    const newDocId = generateId('doc');
-    const primaryHospitalId = prevHospFallback(payload.role, store.hospitals[0]?.id);
-    const newDoctor: Doctor | null =
-      payload.role === 'doctor' && primaryHospitalId
-        ? {
-            id: newDocId,
-            profile_id: newProfile.id,
-            hospital_id: primaryHospitalId,
-            full_name: `Dr. ${newProfile.full_name.replace(/^Dr\.\s*/i, '')}`,
-            qualifications: 'MBBS, MD (Demo)',
-            specialization: 'General Medicine',
-            experience_years: 5,
-            consultation_fee: 500,
-            bio: 'Newly registered fictional doctor profile.',
-            availability_days: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
-            time_slots: ['09:00 AM', '11:00 AM', '02:00 PM', '04:00 PM'],
-            rating: 4.5,
-            languages: ['English'],
-            is_available: true,
-            created_at: new Date().toISOString(),
-          }
-        : null;
-    setStore((prev) => ({
-      ...prev,
-      profiles: [newProfile, ...prev.profiles],
-      doctors: newDoctor ? [...prev.doctors, newDoctor] : prev.doctors,
-      doctor_hospitals: newDoctor
-        ? [
-            ...prev.doctor_hospitals,
-            {
-              id: generateId('dh'),
-              doctor_id: newDoctor.id,
-              hospital_id: newDoctor.hospital_id,
-              department: 'General Medicine Department',
-              consultation_fee: newDoctor.consultation_fee,
-              availability_days: newDoctor.availability_days,
-              time_slots: newDoctor.time_slots,
-              is_primary: true,
-              is_available: true,
-              created_at: new Date().toISOString(),
-            },
-          ]
-        : prev.doctor_hospitals,
-    }));
-    setCurrentUserId(newProfile.id);
-    notify(`Welcome to HealthBridge, ${newProfile.full_name}!`);
-    return { ok: true, user: newProfile };
   };
 
   const logout = async () => {

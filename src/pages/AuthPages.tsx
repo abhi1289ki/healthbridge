@@ -498,6 +498,7 @@ export const LoginPage: React.FC = () => {
 
 export const RegisterPage: React.FC = () => {
   const {
+    register,
     signInWithGoogle,
     sendEmailOtp,
     verifyEmailOtp,
@@ -668,11 +669,8 @@ export const RegisterPage: React.FC = () => {
       setStatusMsg({ type: 'error', text: 'Please enter your full name.' });
       return;
     }
-    if (emailState !== 'verified' || phoneState !== 'verified') {
-      setStatusMsg({
-        type: 'error',
-        text: 'Verify both your email and mobile number before completing registration.',
-      });
+    if (!email.trim().includes('@')) {
+      setStatusMsg({ type: 'error', text: 'Please enter a valid email address.' });
       return;
     }
     if (password.length < 8) {
@@ -685,19 +683,46 @@ export const RegisterPage: React.FC = () => {
     }
 
     setBusyAction('register');
-    const res = await completeVerifiedRegistration({
+
+    // If both Email & Mobile OTP were verified in-session, finalize via updateUser
+    if (emailState === 'verified' && phoneState === 'verified') {
+      const res = await completeVerifiedRegistration({
+        full_name: fullName,
+        email,
+        phone: e164Phone,
+        password,
+        role,
+        emailMethod,
+        googleUserId,
+      });
+      setBusyAction(null);
+      if (!res.ok) {
+        setStatusMsg({ type: 'error', text: res.error ?? 'Registration failed.' });
+        return;
+      }
+      navigate(dashboardPathForRole(res.user?.role ?? role), { replace: true });
+      return;
+    }
+
+    // Standard Supabase Email + Password SignUp (triggers Supabase email confirmation)
+    const res = await register({
       full_name: fullName,
       email,
-      phone: e164Phone,
       password,
       role,
-      emailMethod,
-      googleUserId,
+      phone: e164Phone || undefined,
     });
     setBusyAction(null);
-
     if (!res.ok) {
       setStatusMsg({ type: 'error', text: res.error ?? 'Registration failed.' });
+      return;
+    }
+    if (res.needsEmailConfirmation) {
+      setEmailState('pending');
+      setStatusMsg({
+        type: 'success',
+        text: `Account created for ${email}! Check your inbox and click the confirmation link, then sign in.`,
+      });
       return;
     }
     navigate(dashboardPathForRole(res.user?.role ?? role), { replace: true });
@@ -972,14 +997,14 @@ export const RegisterPage: React.FC = () => {
 
             <button
               type="submit"
-              disabled={emailState !== 'verified' || phoneState !== 'verified' || busyAction === 'register'}
+              disabled={busyAction === 'register'}
               className="hb-btn-primary w-full py-3"
             >
               {busyAction === 'register'
-                ? 'Completing Registration…'
-                : emailState !== 'verified' || phoneState !== 'verified'
-                ? 'Verify Both Email & Mobile to Complete Registration'
-                : 'Complete Registration'}
+                ? 'Creating Account…'
+                : emailState === 'verified' && phoneState === 'verified'
+                ? 'Complete Verified Registration'
+                : 'Create Account'}
               <ArrowRight className="h-4 w-4" />
             </button>
           </form>
