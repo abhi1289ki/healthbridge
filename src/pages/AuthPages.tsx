@@ -81,7 +81,9 @@ const GoogleIcon: React.FC = () => (
 
 export const LoginPage: React.FC = () => {
   const {
+    mode,
     login,
+    loginAsDemoUser,
     signInWithGoogle,
     sendPhoneOtp,
     verifyPhoneOtp,
@@ -446,6 +448,39 @@ export const LoginPage: React.FC = () => {
               You are automatically redirected to your authorized dashboard based on your verified database role.
             </span>
           </div>
+
+          {mode === 'demo' && (
+            <div className="rounded-2xl border border-[#B0D0FF] bg-[#EAF3FF] p-4 space-y-2.5">
+              <p className="text-xs font-extrabold uppercase tracking-wider text-[#1259C3]">
+                One-Click Demo Accounts (Local Mode)
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                {(
+                  [
+                    ['patient', 'Patient (Ananya)'],
+                    ['doctor', 'Doctor (Dr. Aarav)'],
+                    ['hospital_admin', 'Hospital Admin'],
+                    ['platform_admin', 'Platform Admin'],
+                  ] as const
+                ).map(([roleKey, label]) => (
+                  <button
+                    key={roleKey}
+                    type="button"
+                    onClick={() => {
+                      const u = loginAsDemoUser(roleKey);
+                      if (u) navigate(redirectTo || dashboardPathForRole(u.role), { replace: true });
+                    }}
+                    className="rounded-xl border border-[#B0D0FF] bg-white px-3 py-2 text-xs font-bold text-[#17324D] hover:bg-[#1259C3] hover:text-white transition"
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <p className="text-[11px] text-slate-600">
+                Or use Password Login with <code className="bg-white px-1 rounded">ananya.demo@healthbridge.example</code> (any password).
+              </p>
+            </div>
+          )}
         </div>
       </div>
 
