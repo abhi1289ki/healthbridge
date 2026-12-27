@@ -4,7 +4,7 @@
 // Never invents hospital names, doctor rosters, ratings, fees, or availability.
 
 import { isSupabaseConfigured, supabase } from './supabase';
-import { geocodeLocation, haversineKm } from './medicineScanner';
+import { geocodeLocation, haversineKm } from './geo';
 import { REAL_HOSPITALS_CATALOG } from '../data/realHospitalsCatalog';
 
 export interface RealHospital {

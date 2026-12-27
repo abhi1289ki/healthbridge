@@ -17,7 +17,6 @@ import {
   X,
   RotateCcw,
   Home,
-  ScanLine,
 } from 'lucide-react';
 import { useHealthBridge } from '../context/HealthBridgeContext';
 import { Avatar, BrandLogo, DemoBanner } from './ui';
@@ -48,7 +47,6 @@ export const DashboardLayout: React.FC<{
       { to: '/live-queue', label: 'Live OP Queue', icon: <ClipboardList className="h-4 w-4" /> },
       { to: '/records', label: 'Medical Records', icon: <FileText className="h-4 w-4" /> },
       { to: '/medicines', label: 'Medicines', icon: <Pill className="h-4 w-4" /> },
-      { to: '/medicine-scanner', label: 'Medicine Scanner', icon: <ScanLine className="h-4 w-4" /> },
       { to: '/assistant', label: 'AI Assistant', icon: <Bot className="h-4 w-4" /> },
     ],
     doctor: [

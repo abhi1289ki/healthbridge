@@ -18,7 +18,7 @@ import { BrandLogo, Badge, Modal } from '../components/ui';
 import { OtpInput } from '../components/OtpInput';
 import { UserRole } from '../types';
 import { dashboardPathForRole } from '../lib/utils';
-import { formatE164Phone } from '../lib/deviceSecurity';
+import { formatE164Phone, recordAuthenticatedDeviceSession } from '../lib/deviceSecurity';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 
 const COUNTRY_CODES = [
@@ -29,6 +29,34 @@ const COUNTRY_CODES = [
   { code: '+971', label: '+971 (AE)' },
   { code: '+65', label: '+65 (SG)' },
 ];
+
+type VerificationState = 'not_verified' | 'pending' | 'verified' | 'failed';
+
+function statusLabel(state: VerificationState): string {
+  switch (state) {
+    case 'verified':
+      return 'Verified';
+    case 'pending':
+      return 'Verification pending';
+    case 'failed':
+      return 'Verification failed';
+    default:
+      return 'Not verified';
+  }
+}
+
+function statusVariant(state: VerificationState): 'green' | 'amber' | 'rose' | 'slate' {
+  switch (state) {
+    case 'verified':
+      return 'green';
+    case 'pending':
+      return 'amber';
+    case 'failed':
+      return 'rose';
+    default:
+      return 'slate';
+  }
+}
 
 const GoogleIcon: React.FC = () => (
   <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0" aria-hidden="true">
@@ -52,12 +80,28 @@ const GoogleIcon: React.FC = () => (
 );
 
 export const LoginPage: React.FC = () => {
-  const { login, signInWithGoogle, sendPasswordReset, loginAsDemoUser, mode, notify } =
-    useHealthBridge();
+  const {
+    login,
+    signInWithGoogle,
+    sendPhoneOtp,
+    verifyPhoneOtp,
+    sendPasswordReset,
+    notify,
+  } = useHealthBridge();
+
+  const [loginMethod, setLoginMethod] = useState<'phone_otp' | 'password'>('phone_otp');
+
+  // Mobile OTP login state
+  const [countryCode, setCountryCode] = useState('+91');
+  const [localPhone, setLocalPhone] = useState('');
+  const [otpSent, setOtpSent] = useState(false);
+  const [otpCode, setOtpCode] = useState('');
+  const [otpCooldown, setOtpCooldown] = useState(0);
+  const [otpAttempts, setOtpAttempts] = useState(0);
+
+  // Password login state
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
-  const [error, setError] = useState('');
-  const [submitting, setSubmitting] = useState(false);
 
   // Forgot password modal
   const [resetOpen, setResetOpen] = useState(false);
@@ -65,19 +109,94 @@ export const LoginPage: React.FC = () => {
   const [resetStatus, setResetStatus] = useState<{ ok?: boolean; msg: string } | null>(null);
   const [resetSending, setResetSending] = useState(false);
 
+  const [error, setError] = useState('');
+  const [info, setInfo] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
   const navigate = useNavigate();
   const location = useLocation();
   const redirectTo = (location.state as { from?: string } | null)?.from;
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  useEffect(() => {
+    if (otpCooldown <= 0) return;
+    const t = window.setInterval(() => setOtpCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => window.clearInterval(t);
+  }, [otpCooldown]);
+
+  const e164Phone = formatE164Phone(countryCode, localPhone);
+
+  const handleGoogleSignIn = async () => {
+    setError('');
+    const res = await signInWithGoogle(redirectTo || '/patient');
+    if (!res.ok) {
+      setError(res.error ?? 'Google Sign-In could not be started.');
+    }
+  };
+
+  const handleSendLoginOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setInfo('');
+    if (!/^\+[1-9]\d{6,14}$/.test(e164Phone)) {
+      setError('Enter a valid mobile number with country code.');
+      return;
+    }
+    setSubmitting(true);
+    const res = await sendPhoneOtp(e164Phone, false);
+    setSubmitting(false);
+    if (!res.ok) {
+      setError(res.error ?? 'Could not send SMS OTP.');
+      return;
+    }
+    setOtpSent(true);
+    setOtpCooldown(60);
+    setOtpAttempts(0);
+    setInfo(`6-digit SMS OTP sent to ${e164Phone}.`);
+  };
+
+  const handleVerifyLoginOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    if (otpAttempts >= 5) {
+      setError('Maximum attempts reached. Please request a new OTP.');
+      return;
+    }
+    if (otpCode.length !== 6) {
+      setError('Enter the 6-digit SMS code.');
+      return;
+    }
+    setSubmitting(true);
+    const res = await verifyPhoneOtp(e164Phone, otpCode, false);
+    if (!res.ok || !res.userId) {
+      setSubmitting(false);
+      setOtpAttempts((a) => a + 1);
+      setError(res.error ?? 'Invalid or expired OTP.');
+      return;
+    }
+    await recordAuthenticatedDeviceSession(res.userId, 'phone_otp');
+    let role: UserRole = 'patient';
+    if (supabase) {
+      const { data: prof } = await supabase
+        .from('profiles')
+        .select('role')
+        .eq('id', res.userId)
+        .single();
+      if (prof?.role) role = prof.role as UserRole;
+    }
+    setSubmitting(false);
+    notify('Signed in via mobile OTP!');
+    navigate(redirectTo || dashboardPathForRole(role), { replace: true });
+  };
+
+  const handlePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     if (!identifier.trim()) {
-      setError('Enter your email address or mobile number (with country code).');
+      setError('Enter your email address or mobile number.');
       return;
     }
     if (password.length < 4) {
-      setError('Please enter your password.');
+      setError('Enter your password.');
       return;
     }
     setSubmitting(true);
@@ -90,14 +209,6 @@ export const LoginPage: React.FC = () => {
     navigate(redirectTo || dashboardPathForRole(res.user?.role ?? 'patient'), { replace: true });
   };
 
-  const handleGoogleSignIn = async () => {
-    setError('');
-    const res = await signInWithGoogle(redirectTo || '/patient');
-    if (!res.ok) {
-      setError(res.error ?? 'Could not start Google Sign-In.');
-    }
-  };
-
   const handleForgotPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setResetStatus(null);
@@ -105,7 +216,7 @@ export const LoginPage: React.FC = () => {
     const res = await sendPasswordReset(resetEmail);
     setResetSending(false);
     if (!res.ok) {
-      setResetStatus({ ok: false, msg: res.error ?? 'Could not send reset email.' });
+      setResetStatus({ ok: false, msg: res.error ?? 'Could not send recovery email.' });
       return;
     }
     setResetStatus({
@@ -115,47 +226,160 @@ export const LoginPage: React.FC = () => {
     notify('Password recovery email sent.');
   };
 
-  const quickLogin = (role: UserRole) => {
-    const user = loginAsDemoUser(role);
-    if (user) {
-      navigate(redirectTo || dashboardPathForRole(user.role), { replace: true });
-    }
-  };
-
   return (
     <PublicLayout>
-      <div className="mx-auto max-w-5xl px-4 py-12 sm:px-6 lg:px-8">
-        <div className="grid gap-8 lg:grid-cols-12 items-stretch">
-          <div className="lg:col-span-6 hb-card p-7 sm:p-9">
+      <div className="mx-auto max-w-lg px-4 py-12 sm:px-6">
+        <div className="hb-card p-7 sm:p-9 space-y-6">
+          <div>
             <BrandLogo />
-            <h1 className="mt-6 text-2xl font-extrabold text-[#17324D]">Sign in to HealthBridge</h1>
+            <h1 className="mt-5 text-2xl font-extrabold text-[#17324D]">Sign in to HealthBridge</h1>
             <p className="mt-1 text-sm text-slate-500">
-              Sign in with your verified email, mobile number, or Google account.
+              Continue with Google or verify your registered mobile number with SMS OTP.
             </p>
+          </div>
 
-            {error && (
-              <div className="mt-4 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-700">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>{error}</span>
-              </div>
-            )}
+          {!isSupabaseConfigured && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-950 flex items-start gap-2">
+              <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+              <span>
+                <strong>Configuration Required:</strong> Add{' '}
+                <code className="bg-white px-1 rounded">VITE_SUPABASE_URL</code> and{' '}
+                <code className="bg-white px-1 rounded">VITE_SUPABASE_ANON_KEY</code> to enable Google Sign-In and real SMS OTP.
+              </span>
+            </div>
+          )}
 
+          {error && (
+            <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-700">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          {info && (
+            <div className="flex items-start gap-2 rounded-xl border border-[#B0D0FF] bg-[#EAF3FF] px-3.5 py-2.5 text-sm text-[#17324D]">
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#1259C3]" />
+              <span>{info}</span>
+            </div>
+          )}
+
+          {/* Option 1: Continue with Google */}
+          <button
+            type="button"
+            onClick={handleGoogleSignIn}
+            className="flex w-full items-center justify-center gap-2.5 rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-[#17324D] shadow-sm transition hover:bg-[#EAF3FF] hover:border-[#2878E5]"
+          >
+            <GoogleIcon />
+            Continue with Google
+          </button>
+
+          <div className="flex items-center gap-3 text-xs text-slate-400">
+            <div className="h-px flex-1 bg-slate-200" />
+            <span>or</span>
+            <div className="h-px flex-1 bg-slate-200" />
+          </div>
+
+          {/* Toggle between Mobile OTP & Password */}
+          <div className="grid grid-cols-2 rounded-xl border border-slate-200 bg-[#F6F8FB] p-1 text-xs font-bold">
             <button
               type="button"
-              onClick={handleGoogleSignIn}
-              className="mt-5 flex w-full items-center justify-center gap-2.5 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-[#17324D] shadow-sm transition hover:bg-[#EAF3FF] hover:border-[#2878E5]"
+              onClick={() => {
+                setLoginMethod('phone_otp');
+                setError('');
+              }}
+              className={`rounded-lg py-2 transition ${
+                loginMethod === 'phone_otp' ? 'bg-[#1259C3] text-white shadow-sm' : 'text-slate-600'
+              }`}
             >
-              <GoogleIcon />
-              Continue with Google
+              Mobile Number &amp; OTP
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                setLoginMethod('password');
+                setError('');
+              }}
+              className={`rounded-lg py-2 transition ${
+                loginMethod === 'password' ? 'bg-[#1259C3] text-white shadow-sm' : 'text-slate-600'
+              }`}
+            >
+              Password Login
+            </button>
+          </div>
 
-            <div className="my-5 flex items-center gap-3 text-xs text-slate-400">
-              <div className="h-px flex-1 bg-slate-200" />
-              <span>or sign in with password</span>
-              <div className="h-px flex-1 bg-slate-200" />
-            </div>
-
-            <form onSubmit={handleSubmit} className="space-y-4">
+          {/* Option 2: Mobile Number & OTP */}
+          {loginMethod === 'phone_otp' ? (
+            !otpSent ? (
+              <form onSubmit={handleSendLoginOtp} className="space-y-4">
+                <div>
+                  <label className="hb-label" htmlFor="login-phone">Mobile Number</label>
+                  <div className="flex gap-2">
+                    <select
+                      value={countryCode}
+                      onChange={(e) => setCountryCode(e.target.value)}
+                      className="hb-input w-28"
+                      aria-label="Country code"
+                    >
+                      {COUNTRY_CODES.map((c) => (
+                        <option key={c.code} value={c.code}>{c.label}</option>
+                      ))}
+                    </select>
+                    <div className="relative flex-1">
+                      <Phone className="absolute left-3 top-3 h-4 w-4 text-slate-400" />
+                      <input
+                        id="login-phone"
+                        type="tel"
+                        required
+                        value={localPhone}
+                        onChange={(e) => setLocalPhone(e.target.value)}
+                        placeholder="9876543210"
+                        className="hb-input pl-10"
+                      />
+                    </div>
+                  </div>
+                </div>
+                <button type="submit" disabled={submitting} className="hb-btn-primary w-full py-3">
+                  {submitting ? 'Sending OTP…' : 'Send SMS OTP'}
+                  <ArrowRight className="h-4 w-4" />
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={handleVerifyLoginOtp} className="space-y-4">
+                <div>
+                  <p className="text-xs text-slate-600 mb-2">
+                    Enter the 6-digit SMS code sent to <strong>{e164Phone}</strong> (attempts left: {5 - otpAttempts})
+                  </p>
+                  <OtpInput value={otpCode} onChange={setOtpCode} />
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOtpSent(false);
+                      setOtpCode('');
+                    }}
+                    className="font-semibold text-slate-600 hover:underline"
+                  >
+                    Change mobile number
+                  </button>
+                  <button
+                    type="button"
+                    disabled={otpCooldown > 0}
+                    onClick={handleSendLoginOtp}
+                    className="font-semibold text-[#1259C3] disabled:text-slate-400"
+                  >
+                    {otpCooldown > 0 ? `Resend in ${otpCooldown}s` : 'Resend OTP'}
+                  </button>
+                </div>
+                <button type="submit" disabled={submitting || otpCode.length !== 6} className="hb-btn-primary w-full py-3">
+                  {submitting ? 'Verifying…' : 'Verify & Sign In'}
+                  <ArrowRight className="h-4 w-4" />
+                </button>
+              </form>
+            )
+          ) : (
+            /* Password Login */
+            <form onSubmit={handlePasswordSubmit} className="space-y-4">
               <div>
                 <label className="hb-label" htmlFor="login-identifier">
                   Email Address or Mobile Number
@@ -207,62 +431,20 @@ export const LoginPage: React.FC = () => {
                 <ArrowRight className="h-4 w-4" />
               </button>
             </form>
+          )}
 
-            <p className="mt-5 text-center text-sm text-slate-500">
-              New to HealthBridge?{' '}
-              <Link to="/register" className="font-bold text-[#1259C3] hover:underline">
-                Create verified account
-              </Link>
-            </p>
-          </div>
+          <p className="text-center text-sm text-slate-500">
+            New to HealthBridge?{' '}
+            <Link to="/register" className="font-bold text-[#1259C3] hover:underline">
+              Create verified account
+            </Link>
+          </p>
 
-          <div className="lg:col-span-6 rounded-2xl bg-gradient-to-br from-[#17324D] via-[#1259C3] to-[#2878E5] p-7 sm:p-9 text-white flex flex-col justify-between shadow-elevated">
-            <div>
-              <Badge variant="teal" className="bg-white/20 text-white border-white/30">
-                {mode === 'supabase' ? 'Supabase Auth Active' : 'Local Demo Sandbox'}
-              </Badge>
-              <h2 className="mt-4 text-xl font-extrabold">
-                {mode === 'supabase' ? 'Device & OTP Security Enabled' : 'Quick Role Exploration'}
-              </h2>
-              <p className="mt-2 text-sm text-blue-50 leading-relaxed">
-                {mode === 'supabase'
-                  ? 'Every login records your device session, alerts you on unrecognized devices, and lets you revoke sessions or sign out everywhere.'
-                  : 'Supabase is not configured in .env yet. You can explore demo dashboards below, or add VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY to enable real Google OAuth & SMS OTP.'}
-              </p>
-
-              {mode === 'demo' && (
-                <div className="mt-6 grid gap-2.5">
-                  {(
-                    [
-                      ['patient', 'Patient Portal', 'Ananya Verma — Records, Medicines & OP Booking'],
-                      ['doctor', 'Doctor Console', 'Dr. Aarav Mehta — Queue & Authorized Patients'],
-                      ['hospital_admin', 'Hospital Admin', 'Neha Kapoor — Crestview Doctors & Live Queue'],
-                      ['platform_admin', 'Platform Admin', 'Vikram Rao — Users, Hospitals & Analytics'],
-                    ] as const
-                  ).map(([role, label, desc]) => (
-                    <button
-                      key={role}
-                      type="button"
-                      onClick={() => quickLogin(role)}
-                      className="flex items-center justify-between rounded-xl border border-white/20 bg-white/10 px-4 py-3 text-left transition hover:bg-white/20"
-                    >
-                      <div>
-                        <p className="text-sm font-bold text-white">{label}</p>
-                        <p className="text-xs text-blue-100">{desc}</p>
-                      </div>
-                      <ArrowRight className="h-4 w-4 text-white shrink-0" />
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div className="mt-8 flex items-start gap-2.5 rounded-xl bg-white/10 p-3.5 text-xs text-blue-50">
-              <ShieldCheck className="mt-0.5 h-4 w-4 text-white shrink-0" />
-              <span>
-                Row Level Security (RLS) isolates your profile, verified contacts, active devices, and login activity. Passwords and OTPs are never stored in device records.
-              </span>
-            </div>
+          <div className="flex items-start gap-2 rounded-xl bg-[#F6F8FB] border border-slate-200 p-3 text-[11px] text-slate-600">
+            <ShieldCheck className="h-4 w-4 text-[#1259C3] shrink-0 mt-0.5" />
+            <span>
+              You are automatically redirected to your authorized dashboard based on your verified database role.
+            </span>
           </div>
         </div>
       </div>
@@ -333,17 +515,15 @@ export const RegisterPage: React.FC = () => {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [role, setRole] = useState<UserRole>('patient');
 
-  // Genuine verification states
-  const [emailVerified, setEmailVerified] = useState(false);
+  // Explicit verification states
+  const [emailState, setEmailState] = useState<VerificationState>('not_verified');
   const [emailMethod, setEmailMethod] = useState<'google_oauth' | 'email_otp'>('email_otp');
   const [googleUserId, setGoogleUserId] = useState<string | undefined>(undefined);
-  const [emailOtpSent, setEmailOtpSent] = useState(false);
   const [emailOtp, setEmailOtp] = useState('');
   const [emailCooldown, setEmailCooldown] = useState(0);
   const [emailAttempts, setEmailAttempts] = useState(0);
 
-  const [phoneVerified, setPhoneVerified] = useState(false);
-  const [phoneOtpSent, setPhoneOtpSent] = useState(false);
+  const [phoneState, setPhoneState] = useState<VerificationState>('not_verified');
   const [phoneOtp, setPhoneOtp] = useState('');
   const [phoneCooldown, setPhoneCooldown] = useState(0);
   const [phoneAttempts, setPhoneAttempts] = useState(0);
@@ -351,29 +531,30 @@ export const RegisterPage: React.FC = () => {
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<{ type: 'error' | 'success' | 'info'; text: string } | null>(null);
 
-  // Detect Google OAuth callback session if user returned from Google Sign-In
+  // Detect verified Google OAuth callback session
   useEffect(() => {
     if (!isSupabaseConfigured || !supabase) return;
     supabase.auth.getSession().then(({ data }) => {
       const user = data.session?.user;
       if (!user) return;
       const provider = user.app_metadata?.provider;
-      if (user.email && (provider === 'google' || user.email_confirmed_at)) {
+      const isGoogleVerified =
+        provider === 'google' && Boolean(user.email) && Boolean(user.email_confirmed_at);
+      if (isGoogleVerified && user.email) {
         setEmail(user.email);
-        setEmailVerified(true);
-        setEmailMethod(provider === 'google' ? 'google_oauth' : 'email_otp');
-        setGoogleUserId(provider === 'google' ? user.id : undefined);
+        setEmailState('verified');
+        setEmailMethod('google_oauth');
+        setGoogleUserId(user.id);
         if (user.user_metadata?.full_name && !fullName) {
           setFullName(user.user_metadata.full_name);
         }
       }
       if (user.phone && user.phone_confirmed_at) {
-        setPhoneVerified(true);
+        setPhoneState('verified');
       }
     });
   }, [fullName]);
 
-  // Countdown timers
   useEffect(() => {
     if (emailCooldown <= 0 && phoneCooldown <= 0) return;
     const t = window.setInterval(() => {
@@ -395,21 +576,23 @@ export const RegisterPage: React.FC = () => {
     const res = await sendEmailOtp(email);
     setBusyAction(null);
     if (!res.ok) {
+      setEmailState('failed');
       setStatusMsg({ type: 'error', text: res.error ?? 'Could not send verification email.' });
       return;
     }
-    setEmailOtpSent(true);
+    setEmailState('pending');
     setEmailCooldown(60);
     setEmailAttempts(0);
     setStatusMsg({
       type: 'info',
-      text: `Verification email / 6-digit OTP sent to ${email}. Enter the code below or click the verification link.`,
+      text: `Verification email / 6-digit OTP sent to ${email}.`,
     });
   };
 
   const handleVerifyEmailOtp = async () => {
     setStatusMsg(null);
     if (emailAttempts >= 5) {
+      setEmailState('failed');
       setStatusMsg({ type: 'error', text: 'Maximum verification attempts reached. Please resend a new OTP.' });
       return;
     }
@@ -422,12 +605,13 @@ export const RegisterPage: React.FC = () => {
     setBusyAction(null);
     if (!res.ok) {
       setEmailAttempts((a) => a + 1);
+      setEmailState('failed');
       setStatusMsg({ type: 'error', text: res.error ?? 'Invalid or expired email OTP.' });
       return;
     }
-    setEmailVerified(true);
+    setEmailState('verified');
     setEmailMethod('email_otp');
-    setStatusMsg({ type: 'success', text: `Email ${email} verified via Supabase Auth!` });
+    setStatusMsg({ type: 'success', text: `Email ${email} verified!` });
   };
 
   const handleSendPhoneOtp = async () => {
@@ -437,24 +621,26 @@ export const RegisterPage: React.FC = () => {
       return;
     }
     setBusyAction('sendPhone');
-    const res = await sendPhoneOtp(e164Phone, emailVerified);
+    const res = await sendPhoneOtp(e164Phone, emailState === 'verified');
     setBusyAction(null);
     if (!res.ok) {
+      setPhoneState('failed');
       setStatusMsg({ type: 'error', text: res.error ?? 'Could not send SMS OTP.' });
       return;
     }
-    setPhoneOtpSent(true);
+    setPhoneState('pending');
     setPhoneCooldown(60);
     setPhoneAttempts(0);
     setStatusMsg({
       type: 'info',
-      text: `6-digit SMS OTP sent to ${e164Phone}. Code expires per Supabase Phone Auth policy.`,
+      text: `6-digit SMS OTP sent to ${e164Phone}.`,
     });
   };
 
   const handleVerifyPhoneOtp = async () => {
     setStatusMsg(null);
     if (phoneAttempts >= 5) {
+      setPhoneState('failed');
       setStatusMsg({ type: 'error', text: 'Maximum SMS OTP attempts reached. Request a new code.' });
       return;
     }
@@ -463,15 +649,16 @@ export const RegisterPage: React.FC = () => {
       return;
     }
     setBusyAction('verifyPhone');
-    const res = await verifyPhoneOtp(e164Phone, phoneOtp, emailVerified);
+    const res = await verifyPhoneOtp(e164Phone, phoneOtp, emailState === 'verified');
     setBusyAction(null);
     if (!res.ok) {
       setPhoneAttempts((a) => a + 1);
+      setPhoneState('failed');
       setStatusMsg({ type: 'error', text: res.error ?? 'Invalid or expired SMS OTP.' });
       return;
     }
-    setPhoneVerified(true);
-    setStatusMsg({ type: 'success', text: `Mobile number ${e164Phone} verified via SMS OTP!` });
+    setPhoneState('verified');
+    setStatusMsg({ type: 'success', text: `Mobile number ${e164Phone} verified!` });
   };
 
   const handleCompleteRegistration = async (e: React.FormEvent) => {
@@ -481,10 +668,10 @@ export const RegisterPage: React.FC = () => {
       setStatusMsg({ type: 'error', text: 'Please enter your full name.' });
       return;
     }
-    if (!emailVerified || !phoneVerified) {
+    if (emailState !== 'verified' || phoneState !== 'verified') {
       setStatusMsg({
         type: 'error',
-        text: 'Both Email Verification and Mobile Number Verification are required before completing registration.',
+        text: 'Verify both your email and mobile number before completing registration.',
       });
       return;
     }
@@ -523,10 +710,10 @@ export const RegisterPage: React.FC = () => {
           <div>
             <BrandLogo />
             <h1 className="mt-5 text-2xl font-extrabold text-[#17324D]">
-              Create Verified HealthBridge Account
+              Create Your HealthBridge Account
             </h1>
             <p className="mt-1 text-sm text-slate-500">
-              Verify both your Gmail/Email address and mobile number via real Supabase OTP or Google Sign-In.
+              Select your role once and verify both your email and mobile number.
             </p>
           </div>
 
@@ -537,10 +724,8 @@ export const RegisterPage: React.FC = () => {
                 External Auth &amp; SMS Configuration Required
               </p>
               <p>
-                Real Email OTP, Google OAuth, and Twilio SMS OTP require configuring{' '}
-                <code className="bg-white px-1 rounded">VITE_SUPABASE_URL</code> &amp;{' '}
-                <code className="bg-white px-1 rounded">VITE_SUPABASE_ANON_KEY</code> in{' '}
-                <code className="bg-white px-1 rounded">.env</code>, plus enabling Google OAuth and Phone (Twilio) in your Supabase project. HealthBridge will never fake OTP verification.
+                Configure <code className="bg-white px-1 rounded">VITE_SUPABASE_URL</code> and{' '}
+                <code className="bg-white px-1 rounded">VITE_SUPABASE_ANON_KEY</code>, enable Google OAuth in Supabase Auth, and configure Twilio under Supabase Phone Auth.
               </p>
             </div>
           )}
@@ -565,7 +750,7 @@ export const RegisterPage: React.FC = () => {
           )}
 
           <form onSubmit={handleCompleteRegistration} className="space-y-5">
-            {/* Full Name & Role */}
+            {/* Full Name & Single Account Role */}
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
                 <label className="hb-label" htmlFor="reg-name">Full Name</label>
@@ -592,22 +777,18 @@ export const RegisterPage: React.FC = () => {
                 >
                   <option value="patient">Patient</option>
                   <option value="doctor">Doctor</option>
-                  <option value="hospital_admin">Hospital Admin</option>
+                  <option value="hospital_admin">Hospital Administrator</option>
                 </select>
               </div>
             </div>
 
-            {/* 1. EMAIL VERIFICATION SECTION */}
+            {/* 1. EMAIL VERIFICATION */}
             <div className="rounded-2xl border border-slate-200 bg-[#F6F8FB] p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-extrabold uppercase tracking-wider text-[#17324D]">
-                  1. Email / Gmail Verification
+                  1. Email / Google Verification
                 </span>
-                <Badge variant={emailVerified ? 'green' : 'amber'}>
-                  {emailVerified
-                    ? `Verified (${emailMethod === 'google_oauth' ? 'Google OAuth' : 'Email OTP'})`
-                    : 'Not Verified'}
-                </Badge>
+                <Badge variant={statusVariant(emailState)}>{statusLabel(emailState)}</Badge>
               </div>
 
               <div className="flex flex-col sm:flex-row gap-2">
@@ -616,14 +797,14 @@ export const RegisterPage: React.FC = () => {
                   <input
                     type="email"
                     required
-                    disabled={emailVerified}
+                    disabled={emailState === 'verified'}
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="yourname@gmail.com"
                     className="hb-input pl-10"
                   />
                 </div>
-                {!emailVerified && (
+                {emailState !== 'verified' && (
                   <button
                     type="button"
                     disabled={busyAction === 'sendEmail' || emailCooldown > 0}
@@ -643,21 +824,24 @@ export const RegisterPage: React.FC = () => {
                 )}
               </div>
 
-              {!emailVerified && (
+              {emailState !== 'verified' && (
                 <>
                   <button
                     type="button"
                     onClick={async () => {
                       const res = await signInWithGoogle('/register');
-                      if (!res.ok) setStatusMsg({ type: 'error', text: res.error ?? 'Google OAuth failed.' });
+                      if (!res.ok) {
+                        setEmailState('failed');
+                        setStatusMsg({ type: 'error', text: res.error ?? 'Google OAuth failed.' });
+                      }
                     }}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white py-2 text-xs font-semibold text-[#17324D] hover:bg-[#EAF3FF]"
+                    className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white py-2.5 text-xs font-semibold text-[#17324D] hover:bg-[#EAF3FF]"
                   >
                     <GoogleIcon />
-                    Verify Gmail instantly with Google Sign-In
+                    Continue with Google (Instant Gmail Verification)
                   </button>
 
-                  {emailOtpSent && (
+                  {emailState === 'pending' && (
                     <div className="pt-2 space-y-2">
                       <p className="text-xs text-slate-600">Enter 6-digit Email OTP:</p>
                       <div className="flex flex-wrap items-center gap-3">
@@ -677,20 +861,18 @@ export const RegisterPage: React.FC = () => {
               )}
             </div>
 
-            {/* 2. MOBILE NUMBER SMS OTP VERIFICATION SECTION */}
+            {/* 2. MOBILE SMS OTP VERIFICATION */}
             <div className="rounded-2xl border border-slate-200 bg-[#F6F8FB] p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-extrabold uppercase tracking-wider text-[#17324D]">
                   2. Mobile Number SMS Verification
                 </span>
-                <Badge variant={phoneVerified ? 'green' : 'amber'}>
-                  {phoneVerified ? 'Verified via SMS' : 'Not Verified'}
-                </Badge>
+                <Badge variant={statusVariant(phoneState)}>{statusLabel(phoneState)}</Badge>
               </div>
 
               <div className="flex flex-col sm:flex-row gap-2">
                 <select
-                  disabled={phoneVerified}
+                  disabled={phoneState === 'verified'}
                   value={countryCode}
                   onChange={(e) => setCountryCode(e.target.value)}
                   className="hb-input sm:w-32"
@@ -705,14 +887,14 @@ export const RegisterPage: React.FC = () => {
                   <input
                     type="tel"
                     required
-                    disabled={phoneVerified}
+                    disabled={phoneState === 'verified'}
                     value={localPhone}
                     onChange={(e) => setLocalPhone(e.target.value)}
                     placeholder="9876543210"
                     className="hb-input pl-10"
                   />
                 </div>
-                {!phoneVerified && (
+                {phoneState !== 'verified' && (
                   <button
                     type="button"
                     disabled={busyAction === 'sendPhone' || phoneCooldown > 0}
@@ -732,7 +914,7 @@ export const RegisterPage: React.FC = () => {
                 )}
               </div>
 
-              {!phoneVerified && phoneOtpSent && (
+              {phoneState === 'pending' && (
                 <div className="pt-2 space-y-2">
                   <p className="text-xs text-slate-600">
                     Enter 6-digit SMS OTP sent to <strong>{e164Phone}</strong> (attempts left: {5 - phoneAttempts}):
@@ -790,12 +972,12 @@ export const RegisterPage: React.FC = () => {
 
             <button
               type="submit"
-              disabled={!emailVerified || !phoneVerified || busyAction === 'register'}
+              disabled={emailState !== 'verified' || phoneState !== 'verified' || busyAction === 'register'}
               className="hb-btn-primary w-full py-3"
             >
               {busyAction === 'register'
                 ? 'Completing Registration…'
-                : !emailVerified || !phoneVerified
+                : emailState !== 'verified' || phoneState !== 'verified'
                 ? 'Verify Both Email & Mobile to Complete Registration'
                 : 'Complete Registration'}
               <ArrowRight className="h-4 w-4" />

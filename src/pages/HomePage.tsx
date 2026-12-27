@@ -6,7 +6,6 @@ import {
   Building2,
   CalendarCheck,
   Navigation,
-  ScanLine,
   Bot,
   HeartPulse,
   Brain,
@@ -136,11 +135,11 @@ export const HomePage: React.FC = () => {
                 />
                 <div className="mt-3 grid grid-cols-2 gap-2.5">
                   <Link
-                    to="/medicine-scanner"
+                    to="/book-op"
                     className="flex items-center gap-2.5 rounded-xl bg-[#EAF3FF] p-3 text-xs font-bold text-[#17324D] hover:bg-[#D5E7FF] transition"
                   >
-                    <ScanLine className="h-5 w-5 text-[#1259C3] shrink-0" />
-                    <span>Scan Medicine Label</span>
+                    <CalendarCheck className="h-5 w-5 text-[#1259C3] shrink-0" />
+                    <span>Book OP Appointment</span>
                   </Link>
                   <Link
                     to="/assistant"
@@ -303,11 +302,11 @@ export const HomePage: React.FC = () => {
           <div className="grid gap-8 lg:grid-cols-12 items-center">
             <div className="lg:col-span-8">
               <h2 className="text-2xl sm:text-3xl font-extrabold">
-                Need help reading a medicine label or health report?
+                Need help understanding a health report or medical term?
               </h2>
               <p className="mt-2.5 text-sm sm:text-base text-blue-50 max-w-2xl leading-relaxed">
-                Use our Medicine Scanner to read strips with your camera, find nearby pharmacies,
-                or ask HealthBridge AI to explain medical terms in plain language.
+                Find real hospitals near you, track your live OP queue token, or ask HealthBridge AI
+                to explain medical terms in plain English or Telugu.
               </p>
               <div className="mt-4 flex flex-wrap gap-4 text-xs font-semibold text-blue-50">
                 <span className="inline-flex items-center gap-1.5"><CheckCircle2 className="h-4 w-4" /> Free &amp; mobile-friendly</span>

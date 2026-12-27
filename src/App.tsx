@@ -17,7 +17,6 @@ import { DoctorDashboard } from './pages/DoctorDashboard';
 import { HospitalAdminDashboard } from './pages/HospitalAdminDashboard';
 import { AdminDashboard } from './pages/AdminDashboard';
 import { AssistantPage } from './pages/AssistantPage';
-import { MedicineScannerPage } from './pages/MedicineScannerPage';
 import { RealHospitalsPage } from './pages/RealHospitalsPage';
 import { LiveQueuePage } from './pages/LiveQueuePage';
 import { DeviceSecurityPage } from './pages/DeviceSecurityPage';
@@ -38,7 +37,6 @@ const AppRoutes: React.FC = () => {
         <Route path="/doctors" element={<DoctorsPage />} />
         <Route path="/book-op" element={<BookOpPage />} />
         <Route path="/live-queue" element={<LiveQueuePage />} />
-        <Route path="/medicine-scanner" element={<MedicineScannerPage />} />
         <Route path="/assistant" element={<AssistantPage />} />
 
         {/* Patient */}

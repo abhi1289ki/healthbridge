@@ -1,7 +1,6 @@
 // Supabase Edge Function: ai-assistant
-// Secure server-side proxy for HealthBridge AI powered by Google Gemini API.
-// Supports general knowledge, programming, math, writing, healthcare explanations,
-// multi-turn conversation context, and multimodal image/PDF document analysis.
+// Secure server-side proxy for HealthBridge AI powered by Google Gemini API
+// with Google Search Grounding enabled (`tools: [{ google_search: {} }]`).
 //
 // Deploy:
 //   supabase secrets set GEMINI_API_KEY=your_gemini_api_key
@@ -16,20 +15,21 @@ const corsHeaders = {
 };
 
 const SYSTEM_INSTRUCTION = `You are HealthBridge AI, an intelligent healthcare and everyday assistant integrated into the HealthBridge web platform.
-You help users with ANY topic: general knowledge, education, programming (Java, Python, JavaScript, etc.), math, writing, summarizing, translating, science, technology, HealthBridge navigation, AND healthcare education.
+You help users with general knowledge, education, programming, math, writing, summarizing, translating (including simple English and everyday Telugu when asked), HealthBridge navigation, AND healthcare education.
 
-Formatting:
+Formatting & Grounding Rules:
 - Use clean Markdown: short paragraphs, bullet lists, numbered steps, tables when helpful, and fenced code blocks with language tags for code.
 - Maintain context across follow-up questions.
+- When Google Search grounding is used for current external facts or medical references, clearly distinguish retrieved external information from general knowledge, and never fabricate citations or URLs.
 
 Medical Safety Rules (ALWAYS follow when discussing health, symptoms, reports, or medicines):
-1. Explain medical terminology, lab reports, prescriptions, and general health information clearly.
+1. Explain medical terminology, lab reports, prescriptions, and general health information in simple language.
 2. Suggest appropriate medical specialties when a user describes symptoms.
 3. NEVER claim to diagnose a disease or definitively identify a patient's condition.
-4. NEVER prescribe medicines or recommend changing dosages.
+4. NEVER prescribe medicines or invent dosage instructions.
 5. Clearly communicate uncertainty and remind users to consult a qualified licensed doctor.
 6. If emergency warning signs appear (chest pain, severe trouble breathing, stroke signs, severe bleeding, unconsciousness, overdose, self-harm thoughts), lead immediately with urgent emergency guidance (call 108 / 112 / 911 or visit the nearest emergency department).
-7. Never invent real doctors, hospitals, ratings, or appointment availability. Direct users to HealthBridge's /hospitals (Real Hospitals), /doctors, /medicine-scanner, and /book-op pages.`;
+7. Never invent doctors, hospitals, ratings, or appointment availability. Direct users to HealthBridge's /hospitals, /doctors, and /book-op pages.`;
 
 interface HistoryTurn {
   role: "user" | "assistant";
@@ -42,10 +42,14 @@ interface AttachmentPayload {
   base64Data: string;
 }
 
+interface GroundingSource {
+  title: string;
+  url: string;
+}
+
 const EMERGENCY_RE =
   /chest pain|shortness of breath|can'?t breathe|trouble breathing|stroke|slurred speech|face drooping|severe bleeding|unconscious|passed out|overdose|suicid|self[- ]harm|heart attack|anaphylax/i;
 
-// Simple in-memory per-isolate rate limiter (20 requests / minute / IP)
 const rateMap = new Map<string, { count: number; resetAt: number }>();
 
 function checkRateLimit(key: string): boolean {
@@ -55,9 +59,25 @@ function checkRateLimit(key: string): boolean {
     rateMap.set(key, { count: 1, resetAt: now + 60_000 });
     return true;
   }
-  if (entry.count >= 20) return false;
+  if (entry.count >= 25) return false;
   entry.count += 1;
   return true;
+}
+
+function extractGroundingSources(candidate: Record<string, any>): GroundingSource[] {
+  const chunks: Array<Record<string, any>> =
+    candidate?.groundingMetadata?.groundingChunks ?? [];
+  const seen = new Set<string>();
+  const sources: GroundingSource[] = [];
+  for (const ch of chunks) {
+    const uri = ch?.web?.uri;
+    const title = ch?.web?.title || "Verified Web Source";
+    if (typeof uri === "string" && uri.startsWith("http") && !seen.has(uri)) {
+      seen.add(uri);
+      sources.push({ title, url: uri });
+    }
+  }
+  return sources;
 }
 
 serve(async (req: Request) => {
@@ -142,8 +162,9 @@ serve(async (req: Request) => {
       body: JSON.stringify({
         system_instruction: { parts: [{ text: SYSTEM_INSTRUCTION }] },
         contents,
+        tools: [{ google_search: {} }],
         generationConfig: {
-          temperature: 0.6,
+          temperature: 0.5,
           maxOutputTokens: 2048,
         },
       }),
@@ -153,14 +174,15 @@ serve(async (req: Request) => {
       const errText = await geminiRes.text();
       console.error("Gemini API error:", geminiRes.status, errText);
       return new Response(
-        JSON.stringify({ error: "Gemini API returned an error. Please try again." }),
+        JSON.stringify({ error: "Gemini API returned an error. Please verify your GEMINI_API_KEY and quota." }),
         { status: 502, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
 
     const data = await geminiRes.json();
+    const candidate = data?.candidates?.[0] ?? {};
     const reply =
-      data?.candidates?.[0]?.content?.parts
+      candidate?.content?.parts
         ?.map((p: { text?: string }) => p.text ?? "")
         .join("\n")
         .trim() ?? "";
@@ -172,9 +194,13 @@ serve(async (req: Request) => {
       });
     }
 
+    const sources = extractGroundingSources(candidate);
+
     return new Response(
       JSON.stringify({
         reply,
+        sources,
+        usedGoogleSearch: sources.length > 0,
         isEmergency: EMERGENCY_RE.test(message),
         model,
         source: "gemini-edge-function",

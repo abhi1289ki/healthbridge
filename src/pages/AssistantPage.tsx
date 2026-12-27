@@ -17,6 +17,7 @@ import {
   FileText,
   Image as ImageIcon,
   PanelLeft,
+  ExternalLink,
 } from 'lucide-react';
 import { useHealthBridge } from '../context/HealthBridgeContext';
 import { DashboardLayout } from '../components/DashboardLayout';
@@ -38,6 +39,7 @@ interface AssistantMsg {
   role: 'user' | 'assistant';
   content: string;
   attachments?: Array<{ name: string; mimeType: string; sizeKb: number }>;
+  sources?: Array<{ title: string; url: string }>;
   isEmergency?: boolean;
   isError?: boolean;
   timestamp: string;
@@ -331,6 +333,7 @@ export const AssistantPage: React.FC = () => {
     );
 
     let replyText = '';
+    let sources: Array<{ title: string; url: string }> = [];
     let isErr = false;
 
     if (isSupabaseConfigured && supabase) {
@@ -350,14 +353,17 @@ export const AssistantPage: React.FC = () => {
           throw new Error(error?.message || data?.error || 'Edge function error');
         }
         replyText = data.reply;
+        if (Array.isArray(data.sources)) {
+          sources = data.sources;
+        }
       } catch (err) {
         isErr = true;
         replyText =
           `Unable to reach the live Gemini AI Edge Function (\`ai-assistant\`).\n\n` +
-          `Please make sure:\n` +
+          `Please verify:\n` +
           `- \`supabase secrets set GEMINI_API_KEY=your_key\` is configured\n` +
           `- \`supabase functions deploy ai-assistant\` has been deployed\n` +
-          `- \`VITE_SUPABASE_URL\` and \`VITE_SUPABASE_ANON_KEY\` are set in \`.env\``;
+          `- \`VITE_SUPABASE_URL\` and \`VITE_SUPABASE_ANON_KEY\` are set in \`.env\` / Vercel Environment Variables`;
         console.error('ai-assistant invoke failed:', err);
       }
     } else {
@@ -366,12 +372,12 @@ export const AssistantPage: React.FC = () => {
         (isEmergency
           ? '### Emergency Safety Guidance\nIf you are experiencing a medical emergency (such as chest pain, severe shortness of breath, stroke symptoms, or severe bleeding), **call 108 / 112 / 911 immediately** or go to the nearest 24/7 Emergency Department.\n\n'
           : '') +
-        `### Connect Live Gemini AI\n` +
-        `**HealthBridge AI** is wired to the secure server-side Supabase Edge Function \`supabase/functions/ai-assistant/index.ts\` (no API key is ever exposed in the browser).\n\n` +
-        `To enable live dynamic Gemini responses for general knowledge, programming, math, medical reports, and document analysis:\n` +
-        `1. Add \`VITE_SUPABASE_URL\` and \`VITE_SUPABASE_ANON_KEY\` to your \`.env\` file.\n` +
-        `2. Run \`supabase secrets set GEMINI_API_KEY=your_gemini_api_key\`\n` +
-        `3. Run \`supabase functions deploy ai-assistant\``;
+        `### Missing Configuration for Live Gemini + Google Search\n` +
+        `**HealthBridge AI** connects to \`supabase/functions/ai-assistant/index.ts\` using Google Gemini + Google Search grounding.\n\n` +
+        `Missing configuration:\n` +
+        `1. \`VITE_SUPABASE_URL\` and \`VITE_SUPABASE_ANON_KEY\` in \`.env\` (or Vercel Environment Variables).\n` +
+        `2. \`GEMINI_API_KEY\` set in Supabase Edge Function secrets: \`supabase secrets set GEMINI_API_KEY=your_key\`\n` +
+        `3. Edge function deployed: \`supabase functions deploy ai-assistant\``;
     }
 
     setConversations((prev) =>
@@ -379,7 +385,9 @@ export const AssistantPage: React.FC = () => {
         c.id === targetConvId
           ? {
               ...c,
-              messages: c.messages.map((m) => (m.id === placeholderId ? { ...m, isError: isErr } : m)),
+              messages: c.messages.map((m) =>
+                m.id === placeholderId ? { ...m, isError: isErr, sources } : m
+              ),
             }
           : c
       )
@@ -447,11 +455,11 @@ export const AssistantPage: React.FC = () => {
             )}
           </div>
           <div className="p-3 border-t border-slate-200/80 text-[11px] text-slate-500">
-            <Link to="/real-hospitals" className="block font-semibold text-teal-700 hover:underline mb-1">
+            <Link to="/hospitals" className="block font-semibold text-[#1259C3] hover:underline mb-1">
               Find Real Hospitals →
             </Link>
-            <Link to="/medicine-scanner" className="block font-semibold text-teal-700 hover:underline">
-              Open Medicine Scanner →
+            <Link to="/book-op" className="block font-semibold text-[#1259C3] hover:underline">
+              Book Appointment →
             </Link>
           </div>
         </aside>
@@ -483,7 +491,7 @@ export const AssistantPage: React.FC = () => {
 
           <div className="flex items-center gap-2">
             <Badge variant={isSupabaseConfigured ? 'green' : 'amber'}>
-              {isSupabaseConfigured ? 'Gemini Edge Connected' : 'API Setup Required'}
+              {isSupabaseConfigured ? 'Gemini + Google Search' : 'Missing .env Supabase Config'}
             </Badge>
             {activeConv && activeConv.messages.length > 0 && (
               <button
@@ -568,6 +576,28 @@ export const AssistantPage: React.FC = () => {
                         <span className="h-2 w-2 rounded-full bg-teal-500 animate-bounce" />
                         <span className="h-2 w-2 rounded-full bg-teal-500 animate-bounce [animation-delay:120ms]" />
                         <span className="h-2 w-2 rounded-full bg-teal-500 animate-bounce [animation-delay:240ms]" />
+                      </div>
+                    )}
+
+                    {msg.role === 'assistant' && msg.sources && msg.sources.length > 0 && (
+                      <div className="mt-3 pt-2.5 border-t border-slate-200/80">
+                        <p className="text-[11px] font-bold text-[#17324D] mb-1.5">
+                          Google Search Sources:
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {msg.sources.map((src, sIdx) => (
+                            <a
+                              key={sIdx}
+                              href={src.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#1259C3] hover:bg-[#EAF3FF]"
+                            >
+                              <ExternalLink className="h-3 w-3 shrink-0" />
+                              <span className="max-w-[200px] truncate">{src.title}</span>
+                            </a>
+                          ))}
+                        </div>
                       </div>
                     )}
 

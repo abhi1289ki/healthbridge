@@ -9,7 +9,6 @@ import {
   Stethoscope,
   CalendarCheck,
   Navigation,
-  ScanLine,
   Bot,
   LogOut,
   LayoutDashboard,
@@ -33,7 +32,6 @@ export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children
     { to: '/doctors', label: 'Doctors', icon: Stethoscope },
     { to: '/book-op', label: 'Appointments', icon: CalendarCheck },
     { to: '/real-hospitals', label: 'Directions', icon: Navigation },
-    { to: '/medicine-scanner', label: 'Medicine Scanner', icon: ScanLine },
     { to: '/assistant', label: 'AI Assistant', icon: Bot },
   ];
 
@@ -236,7 +234,7 @@ export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children
               <BrandLogo />
               <p className="mt-3 max-w-md text-sm text-slate-600 leading-relaxed">
                 Your Complete Healthcare Companion. Find real hospitals, explore doctors, book
-                appointments, scan medicines, get directions, and ask HealthBridge AI — all in one
+                appointments, get directions, and ask HealthBridge AI — all in one
                 simple, trustworthy place.
               </p>
               <p className="mt-3 inline-flex items-center gap-2 rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2 text-xs font-semibold text-rose-800">
@@ -250,7 +248,6 @@ export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children
                 <li><Link to="/hospitals" className="hover:text-[#1259C3]">Hospitals</Link></li>
                 <li><Link to="/doctors" className="hover:text-[#1259C3]">Doctors</Link></li>
                 <li><Link to="/book-op" className="hover:text-[#1259C3]">Appointments</Link></li>
-                <li><Link to="/medicine-scanner" className="hover:text-[#1259C3]">Medicine Scanner</Link></li>
                 <li><Link to="/assistant" className="hover:text-[#1259C3]">AI Assistant</Link></li>
               </ul>
             </div>
