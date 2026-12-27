@@ -104,6 +104,14 @@ export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children
                         <LayoutDashboard className="h-4 w-4 text-[#1259C3]" />
                         My Dashboard
                       </Link>
+                      <Link
+                        to="/security"
+                        onClick={() => setProfileMenuOpen(false)}
+                        className="flex items-center gap-2 rounded-xl px-3 py-2 text-sm font-medium text-[#17324D] hover:bg-[#EAF3FF]"
+                      >
+                        <Navigation className="h-4 w-4 text-[#1259C3]" />
+                        Device Security
+                      </Link>
                       <button
                         type="button"
                         onClick={async () => {

@@ -27,6 +27,7 @@ import {
 } from '../types';
 import { DEMO_ACCOUNT_IDS, INITIAL_DEMO_STORE } from '../data/seedData';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { recordAuthenticatedDeviceSession } from '../lib/deviceSecurity';
 import { doseLogKey, generateDemoToken, generateId, todayISO } from '../lib/utils';
 import {
   AssistantResponse,
@@ -55,7 +56,7 @@ interface HealthBridgeContextValue {
   notify: (message: string, type?: Toast['type']) => void;
 
   // Auth
-  login: (email: string, password: string) => Promise<{ ok: boolean; error?: string; user?: Profile }>;
+  login: (identifier: string, password: string) => Promise<{ ok: boolean; error?: string; user?: Profile }>;
   loginAsDemoUser: (roleOrId: UserRole | string) => Profile | null;
   register: (payload: {
     full_name: string;
@@ -64,7 +65,27 @@ interface HealthBridgeContextValue {
     role: UserRole;
     phone?: string;
   }) => Promise<{ ok: boolean; error?: string; user?: Profile }>;
+  signInWithGoogle: (redirectPath?: string) => Promise<{ ok: boolean; error?: string }>;
+  sendEmailOtp: (email: string) => Promise<{ ok: boolean; error?: string }>;
+  verifyEmailOtp: (email: string, token: string) => Promise<{ ok: boolean; error?: string; userId?: string }>;
+  sendPhoneOtp: (phoneE164: string, linkToSession?: boolean) => Promise<{ ok: boolean; error?: string }>;
+  verifyPhoneOtp: (
+    phoneE164: string,
+    token: string,
+    isPhoneChange?: boolean
+  ) => Promise<{ ok: boolean; error?: string; userId?: string }>;
+  completeVerifiedRegistration: (payload: {
+    full_name: string;
+    email: string;
+    phone: string;
+    password: string;
+    role: UserRole;
+    emailMethod: 'google_oauth' | 'email_otp';
+    googleUserId?: string;
+  }) => Promise<{ ok: boolean; error?: string; user?: Profile }>;
+  sendPasswordReset: (email: string) => Promise<{ ok: boolean; error?: string }>;
   logout: () => Promise<void>;
+  logoutAllDevices: () => Promise<void>;
   resetDemoData: () => void;
 
   // Profile / Users
@@ -430,10 +451,18 @@ export const HealthBridgeProvider: React.FC<{ children: React.ReactNode }> = ({ 
       refreshSupabaseData(uid);
     });
 
-    const { data: authListener } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
       const uid = session?.user?.id ?? null;
       setCurrentUserId(uid);
       refreshSupabaseData(uid);
+      if (event === 'SIGNED_IN' && uid) {
+        const provider = session?.user?.app_metadata?.provider ?? 'supabase_auth';
+        recordAuthenticatedDeviceSession(uid, provider).then(({ isNewDevice }) => {
+          if (isNewDevice) {
+            notify('New device sign-in detected. Check Device Security to review.', 'info');
+          }
+        });
+      }
     });
 
     return () => {
@@ -459,21 +488,23 @@ export const HealthBridgeProvider: React.FC<{ children: React.ReactNode }> = ({ 
   // ---------------------------------------------------------------------------
   // AUTH
   // ---------------------------------------------------------------------------
-  const login = async (email: string, password: string) => {
-    const cleanEmail = email.trim().toLowerCase();
-    if (!cleanEmail || !password) {
-      return { ok: false, error: 'Please enter both email and password.' };
+  const login = async (identifier: string, password: string) => {
+    const clean = identifier.trim();
+    if (!clean || !password) {
+      return { ok: false, error: 'Please enter your email or mobile number and password.' };
     }
+    const isPhone = /^\+?[0-9\s\-()]{7,18}$/.test(clean) && !clean.includes('@');
 
     if (mode === 'supabase' && supabase) {
-      const { data, error } = await supabase.auth.signInWithPassword({
-        email: cleanEmail,
-        password,
-      });
+      const credentials = isPhone
+        ? { phone: clean.replace(/[\s\-()]/g, ''), password }
+        : { email: clean.toLowerCase(), password };
+      const { data, error } = await supabase.auth.signInWithPassword(credentials);
       if (error || !data.user) {
         return { ok: false, error: error?.message ?? 'Invalid credentials.' };
       }
       setCurrentUserId(data.user.id);
+      await recordAuthenticatedDeviceSession(data.user.id, isPhone ? 'phone_password' : 'email_password');
       await refreshSupabaseData(data.user.id);
       const { data: profileData } = await supabase
         .from('profiles')
@@ -484,11 +515,16 @@ export const HealthBridgeProvider: React.FC<{ children: React.ReactNode }> = ({ 
       return { ok: true, user: profileData as Profile };
     }
 
-    const found = store.profiles.find((p) => p.email.toLowerCase() === cleanEmail);
+    const normalized = clean.toLowerCase();
+    const found = store.profiles.find(
+      (p) =>
+        p.email.toLowerCase() === normalized ||
+        (p.phone && p.phone.replace(/\D/g, '') === clean.replace(/\D/g, ''))
+    );
     if (!found) {
       return {
         ok: false,
-        error: 'Account not found in local demo store. Use a quick Demo Sign-In button or register a new account.',
+        error: 'Account not found. Connect Supabase for live Auth or use a Demo Role button.',
       };
     }
     if (!found.is_active) {
@@ -497,6 +533,218 @@ export const HealthBridgeProvider: React.FC<{ children: React.ReactNode }> = ({ 
     setCurrentUserId(found.id);
     notify(`Signed in as ${found.full_name}`);
     return { ok: true, user: found };
+  };
+
+  const signInWithGoogle = async (redirectPath = '/register') => {
+    if (mode !== 'supabase' || !supabase) {
+      return {
+        ok: false,
+        error:
+          'Google Sign-In requires Supabase Auth with Google OAuth configured in Google Cloud Console & Supabase Dashboard.',
+      };
+    }
+    const redirectTo = `${window.location.origin}${redirectPath}`;
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: {
+        redirectTo,
+        queryParams: { access_type: 'offline', prompt: 'select_account' },
+      },
+    });
+    if (error) return { ok: false, error: error.message };
+    return { ok: true };
+  };
+
+  const sendEmailOtp = async (email: string) => {
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      return { ok: false, error: 'Please enter a valid email address.' };
+    }
+    if (mode !== 'supabase' || !supabase) {
+      return {
+        ok: false,
+        error:
+          'Real Email OTP requires Supabase Auth. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in .env.',
+      };
+    }
+    const { error } = await supabase.auth.signInWithOtp({
+      email: cleanEmail,
+      options: {
+        shouldCreateUser: true,
+        emailRedirectTo: `${window.location.origin}/register`,
+      },
+    });
+    if (error) return { ok: false, error: error.message };
+    return { ok: true };
+  };
+
+  const verifyEmailOtp = async (email: string, token: string) => {
+    if (mode !== 'supabase' || !supabase) {
+      return { ok: false, error: 'Supabase Auth is not configured.' };
+    }
+    const { data, error } = await supabase.auth.verifyOtp({
+      email: email.trim().toLowerCase(),
+      token: token.trim(),
+      type: 'email',
+    });
+    if (error || !data.user) {
+      return { ok: false, error: error?.message ?? 'Invalid or expired email OTP.' };
+    }
+    await supabase.from('verified_contacts').upsert(
+      {
+        user_id: data.user.id,
+        contact_type: 'email',
+        contact_value: email.trim().toLowerCase(),
+        verification_method: 'email_otp',
+      },
+      { onConflict: 'user_id,contact_type,contact_value' }
+    );
+    await supabase.from('profiles').update({ email_verified: true }).eq('id', data.user.id);
+    return { ok: true, userId: data.user.id };
+  };
+
+  const sendPhoneOtp = async (phoneE164: string, linkToSession = true) => {
+    if (!/^\+[1-9]\d{6,14}$/.test(phoneE164)) {
+      return { ok: false, error: 'Enter a valid mobile number with country code (e.g. +919876543210).' };
+    }
+    if (mode !== 'supabase' || !supabase) {
+      return {
+        ok: false,
+        error:
+          'Real SMS OTP requires Supabase Phone Auth + a configured SMS provider (such as Twilio) in Supabase Authentication → Providers → Phone.',
+      };
+    }
+
+    const { data: sessionData } = await supabase.auth.getSession();
+    if (linkToSession && sessionData?.session?.user) {
+      const { error } = await supabase.auth.updateUser({ phone: phoneE164 });
+      if (error) {
+        return { ok: false, error: error.message };
+      }
+      return { ok: true };
+    }
+
+    const { error } = await supabase.auth.signInWithOtp({ phone: phoneE164 });
+    if (error) {
+      return { ok: false, error: error.message };
+    }
+    return { ok: true };
+  };
+
+  const verifyPhoneOtp = async (phoneE164: string, token: string, isPhoneChange = true) => {
+    if (mode !== 'supabase' || !supabase) {
+      return { ok: false, error: 'Supabase Auth is not configured.' };
+    }
+    const { data: sessionData } = await supabase.auth.getSession();
+    const type = isPhoneChange && sessionData?.session?.user ? 'phone_change' : 'sms';
+    const { data, error } = await supabase.auth.verifyOtp({
+      phone: phoneE164,
+      token: token.trim(),
+      type,
+    });
+    if (error || !data.user) {
+      return { ok: false, error: error?.message ?? 'Invalid or expired SMS OTP.' };
+    }
+    await supabase.from('verified_contacts').upsert(
+      {
+        user_id: data.user.id,
+        contact_type: 'phone',
+        contact_value: phoneE164,
+        verification_method: 'sms_otp',
+      },
+      { onConflict: 'user_id,contact_type,contact_value' }
+    );
+    await supabase
+      .from('profiles')
+      .update({ phone: phoneE164, phone_verified: true })
+      .eq('id', data.user.id);
+    return { ok: true, userId: data.user.id };
+  };
+
+  const completeVerifiedRegistration = async (payload: {
+    full_name: string;
+    email: string;
+    phone: string;
+    password: string;
+    role: UserRole;
+    emailMethod: 'google_oauth' | 'email_otp';
+    googleUserId?: string;
+  }) => {
+    if (mode !== 'supabase' || !supabase) {
+      return {
+        ok: false,
+        error: 'Supabase Auth is required for verified registration.',
+      };
+    }
+    const { data: authData, error: updateErr } = await supabase.auth.updateUser({
+      password: payload.password,
+      data: {
+        full_name: payload.full_name.trim(),
+        role: payload.role,
+      },
+    });
+    if (updateErr || !authData.user) {
+      return { ok: false, error: updateErr?.message ?? 'Could not finalize account.' };
+    }
+
+    const uid = authData.user.id;
+    await supabase.from('profiles').upsert({
+      id: uid,
+      email: payload.email.trim().toLowerCase(),
+      full_name: payload.full_name.trim(),
+      role: payload.role,
+      phone: payload.phone,
+      email_verified: true,
+      phone_verified: true,
+      google_user_id: payload.googleUserId ?? null,
+    });
+
+    await supabase.from('verified_contacts').upsert(
+      {
+        user_id: uid,
+        contact_type: 'email',
+        contact_value: payload.email.trim().toLowerCase(),
+        verification_method: payload.emailMethod,
+        google_user_id: payload.googleUserId ?? null,
+      },
+      { onConflict: 'user_id,contact_type,contact_value' }
+    );
+
+    await recordAuthenticatedDeviceSession(uid, payload.emailMethod);
+    await refreshSupabaseData(uid);
+    const { data: profileData } = await supabase.from('profiles').select('*').eq('id', uid).single();
+    notify('Registration completed with verified email & mobile number!');
+    return { ok: true, user: profileData as Profile };
+  };
+
+  const sendPasswordReset = async (email: string) => {
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail.includes('@')) {
+      return { ok: false, error: 'Enter a valid email address.' };
+    }
+    if (mode !== 'supabase' || !supabase) {
+      return {
+        ok: false,
+        error: 'Password recovery emails require Supabase Auth configuration.',
+      };
+    }
+    const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
+      redirectTo: `${window.location.origin}/login`,
+    });
+    if (error) return { ok: false, error: error.message };
+    return { ok: true };
+  };
+
+  const logoutAllDevices = async () => {
+    if (mode === 'supabase' && supabase) {
+      const uid = currentUserId;
+      await supabase.auth.signOut({ scope: 'global' });
+      if (uid) {
+        await supabase.from('user_devices').update({ is_revoked: true }).eq('user_id', uid);
+      }
+    }
+    setCurrentUserId(null);
+    notify('Signed out from all devices.', 'info');
   };
 
   const loginAsDemoUser = (roleOrId: UserRole | string) => {
@@ -1778,7 +2026,15 @@ export const HealthBridgeProvider: React.FC<{ children: React.ReactNode }> = ({ 
     login,
     loginAsDemoUser,
     register,
+    signInWithGoogle,
+    sendEmailOtp,
+    verifyEmailOtp,
+    sendPhoneOtp,
+    verifyPhoneOtp,
+    completeVerifiedRegistration,
+    sendPasswordReset,
     logout,
+    logoutAllDevices,
     resetDemoData,
     updateProfile,
     addHospital,

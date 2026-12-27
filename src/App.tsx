@@ -20,6 +20,7 @@ import { AssistantPage } from './pages/AssistantPage';
 import { MedicineScannerPage } from './pages/MedicineScannerPage';
 import { RealHospitalsPage } from './pages/RealHospitalsPage';
 import { LiveQueuePage } from './pages/LiveQueuePage';
+import { DeviceSecurityPage } from './pages/DeviceSecurityPage';
 
 const AppRoutes: React.FC = () => {
   const { toasts, dismissToast } = useHealthBridge();
@@ -82,6 +83,15 @@ const AppRoutes: React.FC = () => {
           element={
             <ProtectedRoute allowedRoles={['hospital_admin', 'platform_admin']}>
               <HospitalAdminDashboard />
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
+          path="/security"
+          element={
+            <ProtectedRoute>
+              <DeviceSecurityPage />
             </ProtectedRoute>
           }
         />

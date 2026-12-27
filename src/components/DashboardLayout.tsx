@@ -70,6 +70,7 @@ export const DashboardLayout: React.FC<{
     { to: '/', label: 'Home', icon: <Home className="h-4 w-4" /> },
     { to: '/hospitals', label: 'Hospitals', icon: <Building2 className="h-4 w-4" /> },
     { to: '/doctors', label: 'Doctors', icon: <Stethoscope className="h-4 w-4" /> },
+    { to: '/security', label: 'Device Security', icon: <ShieldCheck className="h-4 w-4" /> },
   ];
 
   const primaryLinks = navByRole[role] ?? navByRole.patient;
